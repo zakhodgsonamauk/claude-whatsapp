@@ -1,8 +1,10 @@
 {
   "mcpServers": {
     "whatsapp": {
-      "command": "npm",
-      "args": ["--prefix", "${CLAUDE_PLUGIN_ROOT}", "run", "start"]
+      "command": "node",
+      "args": [
+        "${CLAUDE_PLUGIN_ROOT}/bootstrap.mjs"
+      ]
     }
   }
 }

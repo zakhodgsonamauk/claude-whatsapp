@@ -1545,6 +1545,14 @@ async function connectWhatsAppInner() {
 
   // Handle inbound messages
   sock.ev.on('messages.upsert', async ({ messages, type }) => {
+    // Fork change (zakhodgsonamauk): save messages sent from the owner's own
+    // account (their phone, WhatsApp Web, the "message yourself" chat) to the
+    // local store so the read tools can see them. Saved ONLY: never delivered
+    // to Claude as a channel notification, never answered, no typing
+    // indicator. Upstream drops these without saving. Runs for both 'notify'
+    // and 'append' because own-device messages can arrive as either.
+    saveOwnMessages(messages)
+
     if (type !== 'notify') return
 
     // Each message is handled in isolation: whatever one of them throws, the
@@ -1931,6 +1939,34 @@ function maybeLogUnknownGroup(chatId: string, senderId: string, pushName: string
 // Lightweight text extraction for history backfill — text/caption only,
 // without touching the network. Mirrors the surface of extractMessage()
 // without its media-download side effects.
+// Fork change (zakhodgsonamauk) — see the call in the messages.upsert handler.
+function saveOwnMessages(messages: any[]): void {
+  if (!Array.isArray(messages) || !isDbReady()) return
+  for (const m of messages) {
+    try {
+      const k = m?.key
+      if (!k?.fromMe || !k.id || !k.remoteJid || !m.message) continue
+      // Messages Claude sent through the reply tools are already saved with
+      // richer details; don't overwrite them.
+      if (getMessageText(k.id, [k.remoteJid]) !== null) continue
+      // Same rule as the history import: owner `!access` commands are control
+      // messages, not conversation.
+      if (!k.remoteJid.endsWith('@g.us') && isOwnerDmCommandText(rawInboundText(m))) continue
+      indexMessage({
+        id: k.id,
+        chat_id: k.remoteJid,
+        sender_id: k.participant ?? null,
+        push_name: m.pushName ?? null,
+        ts: Math.floor((m.messageTimestamp as number) || Date.now() / 1000),
+        direction: 'out',
+        text: extractHistoricalText(m.message) ?? '',
+        meta: { from_me_live: '1' },
+        raw_message: m,
+      })
+    } catch {}
+  }
+}
+
 function extractHistoricalText(m: any): string | null {
   if (!m) return null
   if (typeof m.conversation === 'string' && m.conversation) return m.conversation

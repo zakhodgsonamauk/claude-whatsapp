@@ -1,9 +1,10 @@
 {
   "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
-  "name": "claude-whatsapp",
-  "description": "WhatsApp channel plugin for Claude Code",
+  "name": "zakhodgson-whatsapp",
+  "description": "Zak Hodgson's fork of claude-whatsapp (crisandrews/claude-whatsapp): also saves messages sent from your own account",
   "owner": {
-    "name": "crisandrews"
+    "name": "zakhodgsonamauk",
+    "url": "https://github.com/zakhodgsonamauk"
   },
   "plugins": [
     {
