@@ -23,6 +23,8 @@ import {
   type ChunkMode,
   type LockResult,
   describeContactCards,
+  RecentIdSet,
+  isSelfChatInbound,
 } from './lib.js'
 import {
   initDb,
@@ -132,6 +134,7 @@ let DisconnectReason: any
 let getMediaKeys: any
 let getContentType: any
 let Browsers: any
+let generateMessageIDV2: any
 let Boom: any
 let pino: any
 let QRCode: any
@@ -149,6 +152,7 @@ async function loadDeps(): Promise<boolean> {
     getMediaKeys = baileys.getMediaKeys
     getContentType = baileys.getContentType
     Browsers = baileys.Browsers
+    generateMessageIDV2 = baileys.generateMessageIDV2
 
     const boom = await import('@hapi/boom')
     Boom = boom.Boom
@@ -414,11 +418,20 @@ interface PluginConfig {
   outboundDelayMs?: number
 }
 
+// Fork defaults (zakhodgsonamauk): voice notes are transcribed in English
+// unless config.json says otherwise. `/whatsapp:configure audio off` writes
+// `audioTranscription: false`, which overrides this.
+const FORK_CONFIG_DEFAULTS: PluginConfig = {
+  audioTranscription: true,
+  audioLanguage: 'en',
+}
+
 function loadConfig(): PluginConfig {
   try {
-    return JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8'))
+    const parsed = JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8'))
+    return { ...FORK_CONFIG_DEFAULTS, ...(parsed && typeof parsed === 'object' ? parsed : {}) }
   } catch {
-    return {}
+    return { ...FORK_CONFIG_DEFAULTS }
   }
 }
 
@@ -662,16 +675,28 @@ interface AccessState {
   // Each grant's `jids` are also in `allowFrom` (so the normal gate admits
   // them) and are removed again when the grant expires or is revoked.
   temporaryAllow?: TemporaryGrant[]
+  // Fork change (zakhodgsonamauk): self-chat front desk. When a literal `true`,
+  // messages the owner types in their own "message yourself" chat reach Claude
+  // and Claude may reply there. Nothing else the owner's account sends is ever
+  // delivered. Set only from the terminal (`/whatsapp:access self-chat on`).
+  selfChat?: boolean
 }
 
+// Fork defaults (zakhodgsonamauk): "own phone only". Nobody else can reach
+// Claude (allowlist with an empty allowFrom, no pairing codes sent to
+// strangers), and the owner talks to Claude from their own "message yourself"
+// chat. On connect, an empty ownerJids is filled with the linked account's
+// own JIDs (see seedOwnerFromLinkedAccount). Every value can still be changed
+// with /whatsapp:access.
 function defaultAccess(): AccessState {
   return {
-    dmPolicy: 'pairing',
+    dmPolicy: 'allowlist',
     allowFrom: [],
     ownerJids: [],
     groups: {},
     dms: {},
     pending: {},
+    selfChat: true,
   }
 }
 
@@ -972,6 +997,31 @@ Important:
 // WhatsApp connection
 // ---------------------------------------------------------------------------
 let sock: WASocket | null = null
+
+// Fork change (zakhodgsonamauk): IDs of every message this plugin has sent,
+// registered BEFORE the send goes out (see wrapSendMessage). Self-chat mode
+// uses it to tell Claude's own messages apart from the owner's.
+const ownSentIds = new RecentIdSet(5000)
+
+/**
+ * Make every sendMessage on this socket pick its message ID up front and
+ * record it in `ownSentIds` before anything is sent, so no echo of the send
+ * can ever arrive before its ID is known.
+ */
+function wrapSendMessage(s: any): void {
+  if (!s || typeof s.sendMessage !== 'function' || s.__ownIdsWrapped) return
+  const original = s.sendMessage.bind(s)
+  s.sendMessage = (jid: string, content: any, options: any = {}) => {
+    const messageId: string =
+      (options && typeof options.messageId === 'string' && options.messageId) ||
+      (typeof generateMessageIDV2 === 'function'
+        ? generateMessageIDV2(s.user?.id)
+        : `3EB0${crypto.randomBytes(18).toString('hex').toUpperCase()}`)
+    ownSentIds.add(messageId)
+    return original(jid, content, { ...(options || {}), messageId })
+  }
+  s.__ownIdsWrapped = true
+}
 let firstConnectAnnounced = false
 // "WhatsApp is ready to connect" channel notification is announced once per
 // link cycle, not per QR rotation. Baileys refreshes the QR every ~20s and
@@ -1187,6 +1237,7 @@ async function connectWhatsAppInner() {
       browser: ['Claude WhatsApp', 'Chrome', '126.0.0'] as any,
       logger,
     })
+    wrapSendMessage(sock)
   } catch (err) {
     // Corrupt or unreadable auth state — e.g. a holder that crashed mid-write,
     // which is exactly the situation takeover handles. Never wedge HOLDING the
@@ -1421,6 +1472,27 @@ async function connectWhatsAppInner() {
         syslog(`owner-purge failed: ${err}`)
       }
 
+      // Fork default (own phone only): with self-chat on and no owner set
+      // yet, the linked account is the owner. Fills ownerJids with its phone
+      // and LID forms (device suffix removed). An owner set by hand is never
+      // touched.
+      try {
+        const a = loadAccess()
+        if (a.selfChat === true && a.ownerJids.length === 0) {
+          const own = [
+            botJidLocal && botJidNamespace ? `${botJidLocal}@${botJidNamespace}` : null,
+            botJidLocalAlt && botJidNamespaceAlt ? `${botJidLocalAlt}@${botJidNamespaceAlt}` : null,
+          ].filter((j): j is string => !!j)
+          if (own.length > 0) {
+            a.ownerJids = [...new Set(own)]
+            saveAccess(a)
+            syslog(`set owner to the linked account (${a.ownerJids.join(', ')})`)
+          }
+        }
+      } catch (err) {
+        syslog(`owner-seed failed: ${err}`)
+      }
+
       // Contact-request grants that expired while this instance wasn't
       // holding the connection are removed now (and the agent is told).
       sweepTemporaryGrants('connected')
@@ -1434,7 +1506,9 @@ async function connectWhatsAppInner() {
         const lines = [
           'WhatsApp connected successfully! Ready to receive and send messages.',
           '',
-          'Tip: Voice messages are not transcribed by default. To enable local transcription (no API needed), run /whatsapp:configure audio <language_code> (e.g. /whatsapp:configure audio es for Spanish)',
+          loadConfig().audioTranscription
+            ? `Voice messages are transcribed locally (language: ${loadConfig().audioLanguage || 'auto'}). Change with /whatsapp:configure audio <language_code>, or turn off with /whatsapp:configure audio off.`
+            : 'Tip: Voice messages are not transcribed. To enable local transcription (no API needed), run /whatsapp:configure audio <language_code> (e.g. /whatsapp:configure audio en for English)',
         ]
         // Loop-safe companion offer: only suggest ClawCode when it isn't
         // already installed. ClawCode itself checks if claude-whatsapp is
@@ -1553,13 +1627,41 @@ async function connectWhatsAppInner() {
     // and 'append' because own-device messages can arrive as either.
     saveOwnMessages(messages)
 
-    if (type !== 'notify') return
+    // Fork change (zakhodgsonamauk): diagnostic for self-chat mode. If the
+    // owner's own-chat messages ever arrive as 'append' instead of 'notify',
+    // they are ignored (only 'notify' is trusted); log it so it can be seen.
+    if (type !== 'notify') {
+      for (const m of messages) {
+        const k = m?.key
+        if (k?.fromMe && m.message && !ownSentIds.has(k.id) && k.remoteJid && !k.remoteJid.endsWith('@g.us') && matchesBot(k.remoteJid)) {
+          syslog(`self-chat message ${k.id} arrived as '${type}', not 'notify' — not delivered`)
+        }
+      }
+      return
+    }
 
     // Each message is handled in isolation: whatever one of them throws, the
     // rest of the batch is still processed.
     await forEachIsolated(messages, async (msg) => {
       if (!msg.message) return
-      if (msg.key.fromMe) return
+      // Fork change (zakhodgsonamauk): the owner's own account is dropped,
+      // EXCEPT the owner typing in their own "message yourself" chat when
+      // access.json `selfChat` is on. Messages the plugin sent itself never
+      // count (their IDs are registered before sending).
+      let selfChat = false
+      if (msg.key.fromMe) {
+        const jid = msg.key.remoteJid || ''
+        selfChat = isSelfChatInbound({
+          enabled: loadAccess().selfChat,
+          fromMe: true,
+          isGroup: jid.endsWith('@g.us'),
+          chatIsBot: !!jid && matchesBot(jid),
+          upsertType: type,
+          messageId: msg.key.id,
+          sentByPlugin: ownSentIds.has(msg.key.id),
+        })
+        if (!selfChat) return
+      }
 
       // Capture LID→phone mappings from key.*Alt fields. These are present
       // on group messages addressed in LID mode and let us later resolve
@@ -1578,7 +1680,7 @@ async function connectWhatsAppInner() {
         rememberLidMapping(lid.local, phone.local)
       }
 
-      await handleInbound(msg)
+      await handleInbound(msg, selfChat)
     }, (err, msg) => {
       syslog(`inbound handling failed for message ${msg?.key?.id}: ${(err as any)?.stack || err}`)
     })
@@ -1588,7 +1690,7 @@ async function connectWhatsAppInner() {
 // ---------------------------------------------------------------------------
 // Inbound message handling
 // ---------------------------------------------------------------------------
-async function handleInbound(msg: proto.IWebMessageInfo) {
+async function handleInbound(msg: proto.IWebMessageInfo, selfChat = false) {
   const chatId = msg.key.remoteJid!
   const senderId = msg.key.participant || chatId // participant in groups, remoteJid in DMs
   const isGroup = chatId.endsWith('@g.us')
@@ -1609,7 +1711,12 @@ async function handleInbound(msg: proto.IWebMessageInfo) {
     // (see the trust note on bindAltJidToGrant in contact-requests.ts).
     access = maybeBindTemporaryGrantAlt(access, senderId, chatId, (msg.key as any).remoteJidAlt)
   }
-  const result = gate(senderId, chatId, isGroup, mentions, access)
+  // Fork change (zakhodgsonamauk): a self-chat message was already admitted by
+  // isSelfChatInbound (owner typing in their own chat, selfChat on). The
+  // `disabled` policy still drops everything.
+  const result: GateResult = selfChat
+    ? (access.dmPolicy === 'disabled' ? 'drop' : 'deliver')
+    : gate(senderId, chatId, isGroup, mentions, access)
 
   if (result === 'drop') {
     // Discovery: when a message from an unknown group is dropped, persist
@@ -1634,7 +1741,7 @@ async function handleInbound(msg: proto.IWebMessageInfo) {
   const ackEmoji = loadConfig().ackReaction
   if (ackEmoji && messageId && sock) {
     sock.sendMessage(chatId, {
-      react: { text: ackEmoji, key: { remoteJid: chatId, id: messageId, fromMe: false } as any },
+      react: { text: ackEmoji, key: { remoteJid: chatId, id: messageId, fromMe: !!msg.key.fromMe } as any },
     }).catch(() => {})
   }
 
@@ -2681,13 +2788,20 @@ async function handlePermissionRequest(params: any): Promise<void> {
   const message = `🔐 Claude wants to run *${toolName}*\n${description || '_(no description)_'}${highlightLine}${codeBlock}Reply *yes ${requestId}* / *no ${requestId}* or react 👍 / 👎.`
 
   const sentMessageIds: string[] = []
+  // Fork change (zakhodgsonamauk): in self-chat mode the owner list holds the
+  // bot's own JID in both forms (@lid and phone), which are the SAME chat.
+  // Send the prompt there once, not twice.
+  let sentToSelfChat = false
   for (const target of targets) {
+    const isSelf = matchesBot(target)
+    if (isSelf && sentToSelfChat) continue
     try {
       const result = await sock.sendMessage(target, { text: message })
       const mid = result?.key?.id
       if (mid) {
         sentMessageIds.push(mid)
         messageIdToRequestId.set(mid, requestId)
+        if (isSelf) sentToSelfChat = true
       }
     } catch (err) {
       syslog(`permission_request: failed to send to ${target}: ${err}`)
@@ -4131,6 +4245,9 @@ function assertAllowedChat(chatId: string) {
     if (access.groups[chatId]) return
   } else {
     if (access.allowFrom.includes(chatId)) return
+    // Fork change (zakhodgsonamauk): self-chat mode may reply in the owner's
+    // own "message yourself" chat.
+    if (access.selfChat === true && matchesBot(chatId)) return
   }
 
   throw new Error(`Chat ${chatId} is not in the allowed list. Only paired/allowed chats can receive messages.`)

@@ -44,19 +44,22 @@ Call this `STATE_DIR` for all paths below.
 
 ## State
 
-All access state lives in `$STATE_DIR/access.json`. Default when missing:
+All access state lives in `$STATE_DIR/access.json`. Default when missing (fork defaults, "own phone only"):
 
 ```json
 {
-  "dmPolicy": "pairing",
+  "dmPolicy": "allowlist",
   "allowFrom": [],
   "ownerJids": [],
   "groups": {},
   "dms": {},
   "pending": {},
-  "allowOwnerDmMutations": false
+  "allowOwnerDmMutations": false,
+  "selfChat": true
 }
 ```
+
+Nobody else can reach Claude, and the owner talks to Claude from their own "message yourself" chat. When the plugin connects and `ownerJids` is still empty while `selfChat` is on, the server fills `ownerJids` with the linked account's own JIDs (phone and LID forms). A key missing from an existing `access.json` takes the default above, so a file without `selfChat` has self-chat **on**; set `selfChat: false` (`self-chat off`) to turn it off.
 
 | Field | Type | Description |
 |-------|------|-------------|
@@ -68,6 +71,7 @@ All access state lives in `$STATE_DIR/access.json`. Default when missing:
 | `pending` | `Record<string, PendingEntry>` | Pending pairing codes |
 | `allowOwnerDmMutations` | `boolean` | Runtime on/off for owner-DM access commands (the `!access …` namespace in a 1:1 DM). Default `false`. This is only ONE of two required factors — the other is the out-of-band env var `WHATSAPP_ALLOW_OWNER_DM_MUTATIONS=1`. Both must be set for any owner-DM mutation to apply. Does NOT gate `!access contact-requests` (see below). |
 | `contactRequests` | `{enabled, locale?, defaultDays?, maxDays?}` (optional) | Owner-approved temporary contact requests. Absent, or `enabled` anything other than `true` = **off** (default). `locale`: `"en"` (default) or `"es"` for the owner prompts. `defaultDays` default `7`; `maxDays` default `14`, hard cap `30` (the server clamps). Set with `contact-requests on|off` below or by the owner's DM `!access contact-requests on|off`. No MCP tool can write it. |
+| `selfChat` | `boolean` (optional) | Fork addition. Self-chat front desk: when a literal `true`, messages the owner types in their own "message yourself" chat reach Claude, and Claude may reply there. Nothing else the linked account sends is ever delivered, and messages the plugin sent itself never count. Fork default `true` (also when the key is absent). Any other value = **off**. Set with `self-chat on|off` below. |
 | `temporaryAllow` | `Array<{jids, phone, label, reason, expiresAt, approvedAt, requestId, approvedBy?}>` (optional) | Temporary DM grants. **Created only by the server** when the owner approves a contact request from WhatsApp. Each entry's `jids` are ALSO present in `allowFrom` (so the normal gate admits them); the server removes those JIDs from `allowFrom` and drops the entry when `expiresAt` passes or the grant is revoked. `label`/`reason` were written by the agent — show them as unverified text. Never create entries by hand (use `allow` for permanent access). |
 
 **Preserve every key.** When you save, write back every top-level key you read — including ones this skill doesn't manage (`contactRequests`, `temporaryAllow`, `allowOwnerDmMutations`, …). Dropping `temporaryAllow` while its JIDs stay in `allowFrom` would silently turn temporary grants into permanent access.
@@ -259,6 +263,25 @@ Then apply:
 3. Append `<jid>` to `ownerJids` (skip if already present).
 4. Save `access.json`.
 5. Confirm. If the user knows the owner also appears under the other JID format (`@lid` vs `@s.whatsapp.net`), suggest running `set-owner` again with that JID so the server recognizes both.
+
+### `self-chat [on|off]` — talk to Claude from your own "message yourself" chat (fork addition)
+
+For setups where the plugin is linked to the **owner's own WhatsApp number**. Everything the owner types then arrives as sent by the linked account (`fromMe`), which the plugin normally drops. With `self-chat on`, exactly one chat is let through: the owner's own "message yourself" chat. Claude replies in that chat, and permission prompts go there too.
+
+What stays blocked: the owner's messages in every other chat, and every message the plugin sent itself (each send's ID is registered before it goes out, so Claude can never answer itself or approve its own permission prompt by typing `yes <id>`). Contact-request approvals still refuse the linked account. `dmPolicy: disabled` still drops everything.
+
+1. If no value given, call `AskUserQuestion` to choose on/off.
+2. Read `access.json`.
+3. **on:**
+   - Find the linked account's own JIDs. Read ONLY the `me.id` and `me.lid` fields of `$STATE_DIR/auth/creds.json` and never print anything else from that file:
+     `node -e 'const m=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).me||{};for(const j of [m.id,m.lid])if(j)console.log(j.replace(/:\d+@/,"@"))' "$STATE_DIR/auth/creds.json"`
+     This prints the phone form (`…@s.whatsapp.net`) and the LID form (`…@lid`), device suffix removed.
+   - Set `selfChat: true`.
+   - Add both JIDs to `ownerJids` (skip duplicates), so the owner's own messages carry `is_owner: true` and permission prompts reach the self-chat. Do NOT add them to `allowFrom`: the server purges the bot's own JIDs from `allowFrom` on every connect.
+   - Recommend `dmPolicy: allowlist` with an empty `allowFrom` if the user wants nobody else to reach Claude, and say that `pairing` would send codes to anyone who messages the number.
+4. **off:** set `selfChat: false`. Leave `ownerJids` as is unless the user asks to remove the bot's JIDs.
+5. Save `access.json`. Changes apply on the next message; no restart needed (the code itself needs a plugin version that has this feature: `1.23.2-zak.2` or later).
+6. Confirm, and tell the user to test by typing in their "message yourself" chat. If nothing arrives, check `logs/system.log` for `self-chat message … arrived as 'append'`.
 
 ### `dm-mutations [on|off]` — toggle owner-DM access commands
 

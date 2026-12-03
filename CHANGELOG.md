@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+### Changed (fork: zakhodgsonamauk, 1.23.2-zak.2)
+
+- **Fork defaults: own phone only, voice on.** A fresh install (or an `access.json` missing these keys) now uses `dmPolicy: allowlist` with an empty allow list and `selfChat: true`, so nobody else can reach Claude and the owner talks to it from their own "message yourself" chat. When the plugin connects with self-chat on and no owner set, it records the linked account's own JIDs as the owner. Voice notes are transcribed locally in English unless `config.json` says otherwise (`/whatsapp:configure audio off` still turns it off). The first-connect notice says which language is in use.
+
+### Added (fork: zakhodgsonamauk, 1.23.2-zak.2)
+
+- **Self-chat front desk.** When the plugin is linked to the owner's own WhatsApp number, the owner can now talk to Claude from their own "message yourself" chat. Turn it on with `/whatsapp:access self-chat on` (access.json `selfChat: true`, off by default). Only that one chat is let through: the owner's messages in every other chat stay ignored. Every message the plugin sends now gets its ID chosen and recorded before it goes out, and those IDs are never delivered back, so Claude cannot answer itself or approve its own permission prompts. Only live (`notify`) messages count; a self-chat message that arrives any other way is logged and ignored. Permission prompts go to the self-chat once, not once per JID form. Contact-request approvals still refuse the linked account.
+
 ## [1.23.2] — 2026-12-01
 
 ### Why this release matters

@@ -539,3 +539,65 @@ export function quotePrefix(quote: QuoteRef, quotedIsOwn: boolean): string {
   const shown = clipOneLine(quote.text, QUOTE_PREFIX_MAX).replace(/"/g, "'")
   return shown ? `[${who}: "${shown}"]` : `[${who === 'Replying to' ? 'Replying to an earlier message' : who}]`
 }
+
+// ---------------------------------------------------------------------------
+// Fork change (zakhodgsonamauk): self-chat front desk.
+//
+// When the plugin is linked to the owner's OWN WhatsApp number, everything the
+// owner types arrives with `fromMe: true`, which upstream drops. The opt-in
+// access.json flag `selfChat: true` lets ONE chat through: the owner's
+// "message yourself" chat. Claude's own replies in that chat also arrive as
+// `fromMe`, so every message the plugin sends is pre-registered by ID (see
+// `RecentIdSet` and the sendMessage wrapper in server.ts) and never delivered
+// back — otherwise Claude would answer itself, and could approve its own
+// permission prompts by typing "yes <id>".
+// ---------------------------------------------------------------------------
+
+/** Insertion-ordered set that forgets its oldest entries past `max`. */
+export class RecentIdSet {
+  private readonly ids = new Set<string>()
+  constructor(private readonly max = 5000) {}
+  add(id: string): void {
+    if (!id) return
+    this.ids.delete(id)
+    this.ids.add(id)
+    while (this.ids.size > this.max) {
+      const oldest = this.ids.values().next().value
+      if (oldest === undefined) break
+      this.ids.delete(oldest)
+    }
+  }
+  has(id: string | null | undefined): boolean {
+    return !!id && this.ids.has(id)
+  }
+  get size(): number {
+    return this.ids.size
+  }
+}
+
+export interface SelfChatCheck {
+  /** access.json `selfChat` — only a literal `true` turns the feature on. */
+  enabled: unknown
+  fromMe: boolean
+  isGroup: boolean
+  /** The chat is the bot's own account (either JID form). */
+  chatIsBot: boolean
+  /** Baileys upsert type. Own sends from this device arrive as 'append'. */
+  upsertType: string
+  messageId: string | null | undefined
+  /** The plugin itself sent this message ID. */
+  sentByPlugin: boolean
+}
+
+/** Should this `fromMe` message be handled as the owner typing to Claude? */
+export function isSelfChatInbound(c: SelfChatCheck): boolean {
+  return (
+    c.enabled === true &&
+    c.fromMe === true &&
+    !c.isGroup &&
+    c.chatIsBot &&
+    c.upsertType === 'notify' &&
+    !!c.messageId &&
+    !c.sentByPlugin
+  )
+}

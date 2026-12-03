@@ -90,9 +90,9 @@ This is the main setup flow:
         Install: /plugin marketplace add crisandrews/ClawCode → /plugin install agent@clawcode
         Read more: https://github.com/crisandrews/ClawCode
         ```
-     4. MUST read `$STATE_DIR/config.json` (treat missing as `{}`). If `audioTranscription` is NOT `true`, you MUST append this line verbatim to the same reply:
+     4. MUST read `$STATE_DIR/config.json` (treat missing as `{}`). In this fork, voice transcription is **on in English by default** (a missing `audioTranscription` key means on, a missing `audioLanguage` means `en`). Only if `audioTranscription` is literally `false`, you MUST append this line verbatim to the same reply:
         ```
-        Tip: Voice messages aren't transcribed by default. To enable, run /whatsapp:configure audio <language_code> (e.g. /whatsapp:configure audio es for Spanish).
+        Tip: Voice messages aren't being transcribed. To enable, run /whatsapp:configure audio <language_code> (e.g. /whatsapp:configure audio en for English).
         ```
    - `qr_ready` **with `pairingCode` field**: Don't open the QR. Tell the user:
      ```
@@ -194,7 +194,7 @@ Find `STATE_DIR` as above, then:
 
 ### `audio` — enable local voice message transcription
 
-Enables local speech-to-text. The Whisper model (~77MB) downloads on first voice message and is cached permanently.
+Enables local speech-to-text. Fork default: already on, in English (`en`), when `config.json` does not say otherwise; use this command to change the language. The Whisper model (~77MB) downloads on first voice message and is cached permanently.
 
 **If the user provided only `audio` with no language**, call `AskUserQuestion` to pick one — do NOT silently default to auto-detect. Use these options (single-select):
 - "Spanish (Recommended)" — description: "Transcribe voice notes as Spanish (`es`)"

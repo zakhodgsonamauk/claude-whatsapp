@@ -892,11 +892,14 @@ function sliceBetween(src: string, start: string, end: string): string {
 }
 
 test('tripwire — inbound loop drops non-notify and fromMe before handleInbound', () => {
-  const loop = sliceBetween(serverSrc, "sock.ev.on('messages.upsert'", 'await handleInbound(msg)')
-  assert.match(loop, /if \(type !== 'notify'\) return/)
-  // The batch runs through forEachIsolated, so the per-message skip is a `return`
-  // from the callback rather than a `continue`.
-  assert.match(loop, /if \(msg\.key\.fromMe\) return/)
+  const loop = sliceBetween(serverSrc, "sock.ev.on('messages.upsert'", 'await handleInbound(msg')
+  // Fork change (zakhodgsonamauk): the non-notify branch now logs ignored
+  // self-chat messages before returning, so it is a block, not a one-liner.
+  assert.match(loop, /if \(type !== 'notify'\) \{[\s\S]*?\n      return\n    \}/)
+  // fromMe messages are dropped unless isSelfChatInbound admits them (the
+  // owner typing in their own chat with selfChat on). The batch runs through
+  // forEachIsolated, so the per-message skip is a `return` from the callback.
+  assert.match(loop, /if \(msg\.key\.fromMe\) \{[\s\S]*?selfChat = isSelfChatInbound\(\{[\s\S]*?if \(!selfChat\) return\n      \}/)
 })
 
 test('tripwire — agent tools cannot enable the feature, approve, or write permanent entries', () => {

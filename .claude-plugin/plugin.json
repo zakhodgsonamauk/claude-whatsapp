@@ -2,7 +2,7 @@
   "name": "whatsapp",
   "displayName": "Claude WhatsApp",
   "description": "WhatsApp channel for Claude Code — messaging bridge via QR code with built-in access control. Fork: also saves messages sent from your own account (read-only).",
-  "version": "1.23.2-zak.1",
+  "version": "1.23.2-zak.2",
   "author": {
     "name": "Juan Cristobal Andrews",
     "url": "https://github.com/crisandrews"
