@@ -659,7 +659,11 @@ interface AccessState {
   // Per-DM history scope overrides. DMs are otherwise uninteresting to track
   // separately (they live in allowFrom) — this map exists purely to hang a
   // historyScope off a DM chat.
-  dms: Record<string, { historyScope?: HistoryScope }>
+  // Fork change (zakhodgsonamauk): `silent: true` makes a DM observe-only on
+  // the plugin's side. Its messages still reach Claude, but the plugin shows
+  // the sender nothing automatically: no "typing..." indicator and no ack
+  // reaction. Claude replying is a separate decision (the owner approves it).
+  dms: Record<string, { historyScope?: HistoryScope; silent?: boolean }>
   pending: Record<string, PendingEntry>
   // Runtime on/off for owner-DM access commands (Phase 4). One of TWO required
   // factors — the other is the out-of-band env var WHATSAPP_ALLOW_OWNER_DM_MUTATIONS.
@@ -1732,14 +1736,22 @@ async function handleInbound(msg: proto.IWebMessageInfo, selfChat = false) {
 
   if (isGroup && access.groups[chatId]?.imagesOnly && !hasImage(msg)) return
 
+  // Fork change (zakhodgsonamauk): a DM marked `silent` in access.json gets no
+  // automatic typing indicator or ack reaction. Checked under every JID form
+  // the sender can arrive as (@lid and @s.whatsapp.net).
+  const silentDm = !isGroup && [chatId, senderId, (msg.key as any).remoteJidAlt]
+    .some((j) => typeof j === 'string' && access.dms?.[j]?.silent === true)
+
   // Show "typing..." indicator while Claude processes the message
-  try { await sock!.sendPresenceUpdate('composing', chatId) } catch {}
+  if (!silentDm) {
+    try { await sock!.sendPresenceUpdate('composing', chatId) } catch {}
+  }
 
   // Optional ack reaction — pre-Claude visual receipt so the user knows
   // their message was received even before Claude composes a reply.
   // Configured via /whatsapp:configure ack <emoji>; missing/empty disables.
   const ackEmoji = loadConfig().ackReaction
-  if (ackEmoji && messageId && sock) {
+  if (!silentDm && ackEmoji && messageId && sock) {
     sock.sendMessage(chatId, {
       react: { text: ackEmoji, key: { remoteJid: chatId, id: messageId, fromMe: !!msg.key.fromMe } as any },
     }).catch(() => {})
